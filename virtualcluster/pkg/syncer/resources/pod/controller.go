@@ -1,0 +1,321 @@
+/*
+Copyright 2022 The Kubernetes Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package pod
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/informers"
+	coreinformers "k8s.io/client-go/informers/core/v1"
+	clientset "k8s.io/client-go/kubernetes"
+	v1core "k8s.io/client-go/kubernetes/typed/core/v1"
+	listersv1 "k8s.io/client-go/listers/core/v1"
+	"k8s.io/client-go/tools/cache"
+	"k8s.io/klog/v2"
+
+	vcclient "github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/client/clientset/versioned"
+	vcinformers "github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/client/informers/externalversions/tenancy/v1alpha1"
+	"github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/syncer/apis/config"
+	"github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/syncer/constants"
+	"github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/syncer/conversion"
+	"github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/syncer/manager"
+	pa "github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/syncer/patrol"
+	"github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/syncer/resources/pod/mutatorplugin"
+	"github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/syncer/resources/pod/validationplugin"
+	uw "github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/syncer/uwcontroller"
+	"github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/syncer/vnode"
+	"github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/syncer/vnode/provider"
+	mc "github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/util/mccontroller"
+	"github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/util/plugin"
+	"github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/util/reconciler"
+)
+
+func init() {
+	plugin.SyncerResourceRegister.Register(&plugin.Registration{
+		ID: "pod",
+		InitFn: func(ctx *plugin.InitContext) (interface{}, error) {
+			return NewPodController(ctx.Config.(*config.SyncerConfiguration), ctx.Client, ctx.Informer, ctx.VCClient, ctx.VCInformer, manager.ResourceSyncerOptions{})
+		},
+	})
+}
+
+type controller struct {
+	manager.BaseResourceSyncer
+	// super control plane pod client
+	client v1core.CoreV1Interface
+	// super control plane informer/listers/synced functions
+	informer      coreinformers.Interface
+	podLister     listersv1.PodLister
+	podSynced     cache.InformerSynced
+	serviceLister listersv1.ServiceLister
+	serviceSynced cache.InformerSynced
+	secretLister  listersv1.SecretLister
+	secretSynced  cache.InformerSynced
+	// Cluster vNode PodMap and GCMap, needed for vNode garbage collection
+	sync.Mutex
+	clusterVNodePodMap map[string]map[string]map[string]struct{}
+	clusterVNodeGCMap  map[string]map[string]VNodeGCStatus
+	vNodeGCGracePeriod time.Duration
+	// vnodeProvider manages vnode object.
+	vnodeProvider provider.VirtualNodeProvider
+	plugin        validationplugin.Interface
+	podMutators   []conversion.PodMutator
+}
+
+type VirtulNodeDeletionPhase string
+
+const (
+	VNodeQuiescing VirtulNodeDeletionPhase = "Quiescing"
+	VNodeDeleting  VirtulNodeDeletionPhase = "Deleting"
+)
+
+type VNodeGCStatus struct {
+	QuiesceStartTime metav1.Time
+	Phase            VirtulNodeDeletionPhase
+}
+
+func NewPodController(config *config.SyncerConfiguration,
+	client clientset.Interface,
+	informer informers.SharedInformerFactory,
+	vcClient vcclient.Interface,
+	vcInformer vcinformers.VirtualClusterInformer,
+	options manager.ResourceSyncerOptions) (manager.ResourceSyncer, error) {
+	c := &controller{
+		BaseResourceSyncer: manager.BaseResourceSyncer{
+			Config: config,
+		},
+		client:             client.CoreV1(),
+		informer:           informer.Core().V1(),
+		clusterVNodePodMap: make(map[string]map[string]map[string]struct{}),
+		clusterVNodeGCMap:  make(map[string]map[string]VNodeGCStatus),
+		vNodeGCGracePeriod: constants.DefaultvNodeGCGracePeriod,
+		vnodeProvider:      vnode.GetNodeProvider(config, client),
+	}
+
+	var err error
+	c.MultiClusterController, err = mc.NewMCController(&corev1.Pod{}, &corev1.PodList{}, c,
+		mc.WithMaxConcurrentReconciles(constants.DwsControllerWorkerHigh), mc.WithOptions(options.MCOptions))
+	if err != nil {
+		return nil, err
+	}
+
+	// check registered validation plugin
+	rs := validationplugin.ValidationRegister.List()
+	c.plugin = nil
+	for _, r := range rs {
+		if r.ID == validationplugin.QuotaValidationPluginName {
+			quotaplugin, err := r.Init(nil).Instance()
+			if err != nil {
+				klog.Errorf("initialize validation plugin with err %v", err)
+				return nil, err
+			}
+			c.plugin = quotaplugin.(validationplugin.Interface)
+			c.plugin.ContextInit(c.MultiClusterController, options.IsFake)
+		}
+	}
+
+	initContext := &plugin.InitContext{
+		Context:    context.Background(),
+		Config:     config,
+		Client:     client,
+		Informer:   informer,
+		VCClient:   vcClient,
+		VCInformer: vcInformer,
+	}
+
+	mutatorList := mutatorplugin.MutatorRegister.List()
+	for _, r := range mutatorList {
+		mutator, err := r.Init(initContext).Instance()
+		if err != nil {
+			klog.Errorf("initialize mutator plugin %s with err %v", r.ID, err)
+			continue
+		}
+		mp := mutator.(mutatorplugin.Interface)
+		c.podMutators = append(c.podMutators, mp.Mutator())
+	}
+
+	c.serviceLister = c.informer.Services().Lister()
+	c.secretLister = c.informer.Secrets().Lister()
+	c.podLister = c.informer.Pods().Lister()
+	if options.IsFake {
+		c.serviceSynced = func() bool { return true }
+		c.secretSynced = func() bool { return true }
+		c.podSynced = func() bool { return true }
+	} else {
+		c.serviceSynced = c.informer.Services().Informer().HasSynced
+		c.secretSynced = c.informer.Secrets().Informer().HasSynced
+		c.podSynced = c.informer.Pods().Informer().HasSynced
+	}
+
+	c.UpwardController, err = uw.NewUWController(&corev1.Pod{}, c,
+		uw.WithMaxConcurrentReconciles(constants.UwsControllerWorkerHigh), uw.WithOptions(options.UWOptions))
+	if err != nil {
+		return nil, err
+	}
+
+	c.Patroller, err = pa.NewPatroller(&corev1.Pod{}, c, pa.WithOptions(options.PatrolOptions))
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := c.informer.Pods().Informer().AddEventHandler(
+		cache.FilteringResourceEventHandler{
+			FilterFunc: func(obj interface{}) bool {
+				switch t := obj.(type) {
+				case *corev1.Pod:
+					return assignedPod(t)
+				case cache.DeletedFinalStateUnknown:
+					if pod, ok := t.Obj.(*corev1.Pod); ok {
+						return assignedPod(pod)
+					}
+					utilruntime.HandleError(fmt.Errorf("unable to convert object %T to *corev1.Pod in %T", obj, c))
+					return false
+				default:
+					utilruntime.HandleError(fmt.Errorf("unable to handle object in %T: %T", c, obj))
+					return false
+				}
+			},
+			Handler: cache.ResourceEventHandlerFuncs{
+				AddFunc: c.enqueuePod,
+				UpdateFunc: func(oldObj, newObj interface{}) {
+					newPod := newObj.(*corev1.Pod)
+					oldPod := oldObj.(*corev1.Pod)
+					if newPod.ResourceVersion == oldPod.ResourceVersion {
+						// Periodic resync will send update events for all known Deployments.
+						// Two different versions of the same Deployment will always have different RVs.
+						return
+					}
+
+					c.enqueuePod(newObj)
+				},
+				DeleteFunc: c.enqueuePod,
+			},
+		},
+	); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *controller) enqueuePod(obj interface{}) {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok {
+		return
+	}
+
+	clusterName, _ := conversion.GetVirtualOwner(pod)
+	if clusterName == "" {
+		return
+	}
+
+	key, err := cache.DeletionHandlingMetaNamespaceKeyFunc(obj)
+	if err != nil {
+		utilruntime.HandleError(fmt.Errorf("couldn't get key for object %v: %v", obj, err))
+		return
+	}
+
+	c.UpwardController.AddToQueue(key)
+}
+
+// c.Mutex needs to be Locked before calling addToClusterVNodeGCMap
+func (c *controller) addToClusterVNodeGCMap(cluster string, nodeName string) {
+	if _, exist := c.clusterVNodeGCMap[cluster]; !exist {
+		c.clusterVNodeGCMap[cluster] = make(map[string]VNodeGCStatus)
+	}
+	c.clusterVNodeGCMap[cluster][nodeName] = VNodeGCStatus{
+		QuiesceStartTime: metav1.Now(),
+		Phase:            VNodeQuiescing,
+	}
+}
+
+// c.Mutex needs to be Locked before calling removeQuiescingNodeFromClusterVNodeGCMap
+func (c *controller) removeQuiescingNodeFromClusterVNodeGCMap(cluster string, nodeName string) bool {
+	if _, exist := c.clusterVNodeGCMap[cluster]; exist {
+		if _, exist := c.clusterVNodeGCMap[cluster][nodeName]; exist {
+			if c.clusterVNodeGCMap[cluster][nodeName].Phase == VNodeQuiescing {
+				delete(c.clusterVNodeGCMap[cluster], nodeName)
+				return true
+			}
+			return false
+		}
+	}
+	return true
+}
+
+func (c *controller) checkClusterVNodePodMap(clusterName, nodeName, uid string) bool {
+	c.Lock()
+	defer c.Unlock()
+	if _, exist := c.clusterVNodePodMap[clusterName]; !exist {
+		return false
+	} else if _, exist := c.clusterVNodePodMap[clusterName][nodeName]; !exist {
+		return false
+	} else if _, exist := c.clusterVNodePodMap[clusterName][nodeName][uid]; !exist {
+		return false
+	}
+	return true
+}
+
+func (c *controller) updateClusterVNodePodMap(clusterName, nodeName, requestUID string, event reconciler.EventType) {
+	c.Lock()
+	defer c.Unlock()
+	if event == reconciler.UpdateEvent {
+		if _, exist := c.clusterVNodePodMap[clusterName]; !exist {
+			c.clusterVNodePodMap[clusterName] = make(map[string]map[string]struct{})
+		}
+		if _, exist := c.clusterVNodePodMap[clusterName][nodeName]; !exist {
+			c.clusterVNodePodMap[clusterName][nodeName] = make(map[string]struct{})
+		}
+		c.clusterVNodePodMap[clusterName][nodeName][requestUID] = struct{}{}
+		if !c.removeQuiescingNodeFromClusterVNodeGCMap(clusterName, nodeName) {
+			// We have consistency issue here. TODO: add to metrics
+			klog.Errorf("Cluster %s has vPods in vNode %s which is being GCed!", clusterName, nodeName)
+		}
+	} else { // delete
+		if _, exist := c.clusterVNodePodMap[clusterName][nodeName]; exist {
+			if _, exist := c.clusterVNodePodMap[clusterName][nodeName][requestUID]; exist {
+				delete(c.clusterVNodePodMap[clusterName][nodeName], requestUID)
+			} else {
+				klog.Warningf("Deleted pod %s of cluster (%s) is not found in clusterVNodePodMap", requestUID, clusterName)
+			}
+
+			// If vNode does not have any Pod left, put it into gc map
+			if len(c.clusterVNodePodMap[clusterName][nodeName]) == 0 {
+				c.addToClusterVNodeGCMap(clusterName, nodeName)
+				delete(c.clusterVNodePodMap[clusterName], nodeName)
+			}
+		} else {
+			klog.Warningf("The nodename %s of deleted pod %s in cluster (%s) is not found in clusterVNodePodMap", nodeName, requestUID, clusterName)
+		}
+	}
+}
+
+func (c *controller) SetVNodeProvider(provider provider.VirtualNodeProvider) {
+	c.Lock()
+	c.vnodeProvider = provider
+	c.Unlock()
+}
+
+// assignedPod selects pods that are assigned (scheduled and running).
+func assignedPod(pod *corev1.Pod) bool {
+	return len(pod.Spec.NodeName) != 0
+}
