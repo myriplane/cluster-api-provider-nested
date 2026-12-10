@@ -1,0 +1,23 @@
+# Trivy ignore rules for findings that are accepted by design.
+# Usage: trivy config --ignorefile .trivyignore.yaml .
+misconfigurations:
+  - id: KSV-0041
+    paths:
+      - "virtualcluster/config/rbac/rbac_role.yaml"
+      - "virtualcluster/config/rbac/role.yaml"
+    statement: >-
+      vc-manager creates and manages the Secrets of tenant control planes
+      (certificates, kubeconfigs) and its own webhook serving secret.
+  - id: KSV-0114
+    paths:
+      - "virtualcluster/config/rbac/rbac_role.yaml"
+    statement: >-
+      vc-manager registers and keeps up to date its own
+      validating/mutating webhook configurations at startup.
+  - id: KSV-0056
+    paths:
+      - "virtualcluster/config/rbac/rbac_role.yaml"
+      - "virtualcluster/config/rbac/role.yaml"
+    statement: >-
+      vc-manager creates the Services that expose tenant control plane
+      components (etcd, kube-apiserver).

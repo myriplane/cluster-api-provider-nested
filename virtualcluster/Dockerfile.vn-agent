@@ -2,7 +2,7 @@
 #
 # Build vn-agent image in a way that matches existing manifests which execute `/vn-agent`.
 
-FROM golang:1.25.11 as builder
+FROM golang:1.26.11 as builder
 
 ENV GO111MODULE=on
 
@@ -18,8 +18,8 @@ COPY cmd/    cmd/
 
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -a -o vn-agent github.com/myriplane/cluster-api-provider-nested/virtualcluster/cmd/vn-agent
 
-FROM alpine:3.24.1
-RUN adduser -D -u 65532 nonroot
+FROM alpine:3.24.2
+RUN apk --no-cache upgrade && adduser -D -u 65532 nonroot
 WORKDIR /work
 
 # Existing vn-agent DaemonSet uses command "/vn-agent", so we must place the binary at that path.

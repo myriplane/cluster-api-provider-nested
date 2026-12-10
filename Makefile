@@ -155,7 +155,6 @@ apidiff: $(GO_APIDIFF) ## Check for API differences
 .PHONY: generate
 generate:
 	$(MAKE) generate-go
-	$(MAKE) generate-manifests
 
 .PHONY: generate-go
 generate-go: $(CONTROLLER_GEN) ## Runs Go related generate targets
@@ -174,199 +173,10 @@ generate-go-controlplane: $(CONTROLLER_GEN)
 		object:headerFile=./hack/boilerplate/boilerplate.generatego.txt \
 		paths=./controlplane/nested/api/...
 
-.PHONY: generate-manifests
-generate-manifests: $(CONTROLLER_GEN) ## Generate manifests e.g. CRD, RBAC etc.
-	$(MAKE) generate-manifests-infrastructure
-	$(MAKE) generate-manifests-controlplane
-	## Copy files in CI folders.
-	mkdir -p ./config/ci/{rbac,manager}
-	cp -f ./config/rbac/*.yaml ./config/ci/rbac/
-	cp -f ./config/manager/manager*.yaml ./config/ci/manager/
-
-.PHONY: generate-manifests-infrastructure
-generate-manifests-infrastructure:
-	$(CONTROLLER_GEN) \
-		paths=./api/... \
-		paths=./controllers/... \
-		crd:crdVersions=v1 \
-		rbac:roleName=manager-role \
-		output:crd:dir=./config/crd/bases \
-		output:webhook:dir=./config/webhook \
-		output:rbac:dir=./config/rbac \
-		webhook
-
-.PHONY: generate-manifests-controlplane
-generate-manifests-controlplane:
-	$(CONTROLLER_GEN) \
-		paths=./controlplane/nested/api/... \
-		paths=./controlplane/nested/controllers/... \
-		crd:crdVersions=v1 \
-		rbac:roleName=manager-role \
-		output:crd:dir=./controlplane/nested/config/crd/bases \
-		output:webhook:dir=./controlplane/nested/config/webhook \
-		output:rbac:dir=./controlplane/nested/config/rbac \
-		webhook
-
 .PHONY: modules
 modules: ## Runs go mod to ensure modules are up to date.
 	go mod tidy
 	cd $(TOOLS_DIR); go mod tidy
-
-## --------------------------------------
-## Docker
-## --------------------------------------
-
-.PHONY: docker-pull-prerequisites
-docker-pull-prerequisites:
-	docker pull docker.io/docker/dockerfile:experimental
-	docker pull docker.io/library/golang:1.15.3
-	docker pull gcr.io/distroless/static:latest
-
-.PHONY: docker-infrastructure-build
-docker-infrastructure-build: docker-pull-prerequisites ## Build the docker images for controller managers
-	DOCKER_BUILDKIT=1 docker build --build-arg goproxy=$(GOPROXY) --build-arg ARCH=$(ARCH) --build-arg ldflags="$(LDFLAGS)" . -t $(CONTROLLER_IMG)-$(ARCH):$(TAG)
-	$(MAKE) set-manifest-image MANIFEST_IMG=$(CONTROLLER_IMG)-$(ARCH) MANIFEST_TAG=$(TAG) TARGET_RESOURCE="./config/default/manager_image_patch.yaml"
-	$(MAKE) set-manifest-pull-policy TARGET_RESOURCE="./config/default/manager_pull_policy.yaml"
-
-.PHONY: docker-controlplane-build
-docker-controlplane-build: docker-pull-prerequisites ## Build the docker images for controller managers
-	DOCKER_BUILDKIT=1 docker build --build-arg goproxy=$(GOPROXY) --build-arg ARCH=$(ARCH) --build-arg ldflags="$(LDFLAGS)" --build-arg package=./controlplane/nested . -t $(CONTROLPLANE_CONTROLLER_IMG)-$(ARCH):$(TAG)
-	$(MAKE) set-manifest-image MANIFEST_IMG=$(CONTROLPLANE_CONTROLLER_IMG)-$(ARCH) MANIFEST_TAG=$(TAG) TARGET_RESOURCE="./controlplane/nested/config/default/manager_image_patch.yaml"
-	$(MAKE) set-manifest-pull-policy TARGET_RESOURCE="./controlplane/nested/config/default/manager_pull_policy.yaml"
-
-
-.PHONY: docker-infrastructure-push
-docker-infrastructure-push: ## Push the docker images
-	docker push $(CONTROLLER_IMG)-$(ARCH):$(TAG)
-
-.PHONY: docker-controlplane-push
-docker-controlplane-push: ## Push the docker images
-	docker push $(CONTROLPLANE_CONTROLLER_IMG)-$(ARCH):$(TAG)
-
-## --------------------------------------
-## Docker — All ARCH
-## --------------------------------------
-
-.PHONY: docker-build-all ## Build all the architecture docker images
-docker-build-all: $(addprefix docker-infrastructure-build-,$(ALL_ARCH)) $(addprefix docker-controlplane-build-,$(ALL_ARCH))
-
-.PHONY: docker-build
-docker-build:
-	$(MAKE) docker-infrastructure-build
-	$(MAKE) docker-controlplane-build
-
-.PHONY: docker-infrastructure-build
-docker-infrastructure-build-%:
-	$(MAKE) ARCH=$* docker-infrastructure-build
-
-.PHONY: docker-controlplane-build
-docker-controlplane-build-%:
-	$(MAKE) ARCH=$* docker-controlplane-build
-
-.PHONY: docker-push-all ## Push all the architecture docker images
-docker-push-all: $(addprefix docker-infrastructure-push-,$(ALL_ARCH)) $(addprefix docker-controlplane-push-,$(ALL_ARCH))
-	$(MAKE) docker-push-core-manifest
-	$(MAKE) docker-push-nested-control-plane-manifest
-
-.PHONY: docker-push
-docker-push:
-	$(MAKE) docker-infrastructure-push
-	$(MAKE) docker-controlplane-push
-
-.PHONY: docker-infrastructure-push
-docker-infrastructure-push-%:
-	$(MAKE) ARCH=$* docker-infrastructure-push
-
-.PHONY: docker-controlplane-push
-docker-controlplane-push-%:
-	$(MAKE) ARCH=$* docker-controlplane-push
-
-.PHONY: docker-push-core-manifest
-docker-push-core-manifest: ## Push the fat manifest docker image for the core image.
-	## Minimum docker version 18.06.0 is required for creating and pushing manifest images.
-	docker manifest create --amend $(CONTROLLER_IMG):$(TAG) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(CONTROLLER_IMG)\-&:$(TAG)~g")
-	@for arch in $(ALL_ARCH); do docker manifest annotate --arch $${arch} ${CONTROLLER_IMG}:${TAG} ${CONTROLLER_IMG}-$${arch}:${TAG}; done
-	docker manifest push --purge $(CONTROLLER_IMG):$(TAG)
-	$(MAKE) set-manifest-image MANIFEST_IMG=$(CONTROLLER_IMG) MANIFEST_TAG=$(TAG) TARGET_RESOURCE="./config/default/manager_image_patch.yaml"
-	$(MAKE) set-manifest-pull-policy TARGET_RESOURCE="./config/default/manager_pull_policy.yaml"
-
-.PHONY: docker-push-nested-control-plane-manifest
-docker-push-nested-control-plane-manifest: ## Push the fat manifest docker image for the nested control plane image.
-	## Minimum docker version 18.06.0 is required for creating and pushing manifest images.
-	docker manifest create --amend $(CONTROLPLANE_CONTROLLER_IMG):$(TAG) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(CONTROLPLANE_CONTROLLER_IMG)\-&:$(TAG)~g")
-	@for arch in $(ALL_ARCH); do docker manifest annotate --arch $${arch} ${CONTROLPLANE_CONTROLLER_IMG}:${TAG} ${CONTROLPLANE_CONTROLLER_IMG}-$${arch}:${TAG}; done
-	docker manifest push --purge $(CONTROLPLANE_CONTROLLER_IMG):$(TAG)
-	$(MAKE) set-manifest-image MANIFEST_IMG=$(CONTROLPLANE_CONTROLLER_IMG) MANIFEST_TAG=$(TAG) TARGET_RESOURCE="./controlplane/nested/config/default/manager_image_patch.yaml"
-	$(MAKE) set-manifest-pull-policy TARGET_RESOURCE="./controlplane/nested/config/default/manager_pull_policy.yaml"
-
-.PHONY: set-manifest-pull-policy
-set-manifest-pull-policy:
-	$(info Updating kustomize pull policy file for manager resources)
-	sed -i'' -e 's@imagePullPolicy: .*@imagePullPolicy: '"$(PULL_POLICY)"'@' $(TARGET_RESOURCE)
-
-.PHONY: set-manifest-image
-set-manifest-image:
-	$(info Updating kustomize image patch file for manager resource)
-	sed -i'' -e 's@image: .*@image: '"${MANIFEST_IMG}:$(MANIFEST_TAG)"'@' $(TARGET_RESOURCE)
-
-## --------------------------------------
-## Release
-## --------------------------------------
-
-RELEASE_TAG := $(shell git describe --abbrev=0 2>/dev/null)
-RELEASE_DIR := out
-
-$(RELEASE_DIR):
-	mkdir -p $(RELEASE_DIR)/
-
-.PHONY: release
-release: clean-release ## Builds and push container images using the latest git tag for the commit.
-	@if [ -z "${RELEASE_TAG}" ]; then echo "RELEASE_TAG is not set"; exit 1; fi
-	@if ! [ -z "$$(git status --porcelain)" ]; then echo "Your local git repository contains uncommitted changes, use git clean before proceeding."; exit 1; fi
-	git checkout "${RELEASE_TAG}"
-	# Set the core manifest image to the production bucket.
-	$(MAKE) set-manifest-image \
-		MANIFEST_IMG=$(PROD_REGISTRY)/$(IMAGE_NAME) MANIFEST_TAG=$(RELEASE_TAG) \
-		TARGET_RESOURCE="./config/default/manager_image_patch.yaml"
-	$(MAKE) set-manifest-pull-policy PULL_POLICY=IfNotPresent TARGET_RESOURCE="./config/default/manager_pull_policy.yaml"
-	# Set the control plane manifest image to the production bucket.
-	$(MAKE) set-manifest-image \
-		MANIFEST_IMG=$(PROD_REGISTRY)/$(CONTROLPLANE_IMAGE_NAME) MANIFEST_TAG=$(RELEASE_TAG) \
-		TARGET_RESOURCE="./controlplane/nested/config/default/manager_image_patch.yaml"
-	$(MAKE) set-manifest-pull-policy PULL_POLICY=IfNotPresent TARGET_RESOURCE="./controlplane/nested/config/default/manager_pull_policy.yaml"
-	## Build the manifests
-	$(MAKE) release-manifests clean-release-git
-
-.PHONY: release-manifests
-release-manifests: $(RELEASE_DIR) $(KUSTOMIZE) ## Builds the manifests to publish with a release
-	# Build infrastructure-components.
-	$(KUSTOMIZE) build config/default > $(RELEASE_DIR)/infrastructure-components.yaml
-	# Build control-plane-components.
-	$(KUSTOMIZE) build controlplane/nested/config/default > $(RELEASE_DIR)/control-plane-components.yaml
-
-	## Build cluster-api-provider-nested-components (aggregate of all of the above).
-	cat $(RELEASE_DIR)/infrastructure-components.yaml > $(RELEASE_DIR)/cluster-api-provider-nested-components.yaml
-	echo "---" >> $(RELEASE_DIR)/cluster-api-provider-nested-components.yaml
-	cat $(RELEASE_DIR)/control-plane-components.yaml >> $(RELEASE_DIR)/cluster-api-provider-nested-components.yaml
-	# Add metadata to the release artifacts
-	cp metadata.yaml $(RELEASE_DIR)/metadata.yaml
-	cp templates/cluster-template*.yaml $(RELEASE_DIR)/
-
-
-.PHONY: release-staging
-release-staging: ## Builds and push container images to the staging bucket.
-	REGISTRY=$(STAGING_REGISTRY) $(MAKE) docker-build-all docker-push-all release-alias-tag
-
-RELEASE_ALIAS_TAG=$(PULL_BASE_REF)
-
-.PHONY: release-alias-tag
-release-alias-tag: ## Adds the tag to the last build tag.
-	gcloud container images add-tag $(CONTROLLER_IMG):$(TAG) $(CONTROLLER_IMG):$(RELEASE_ALIAS_TAG)
-	gcloud container images add-tag $(CONTROLPLANE_CONTROLLER_IMG):$(TAG) $(CONTROLPLANE_CONTROLLER_IMG):$(RELEASE_ALIAS_TAG)
-
-.PHONY: release-notes
-release-notes: $(RELEASE_NOTES)  ## Generates a release notes template to be used with a release.
-	$(RELEASE_NOTES)
 
 ## --------------------------------------
 ## Cleanup / Verification
@@ -380,14 +190,6 @@ clean: ## Remove all generated files
 clean-bin: ## Remove all generated binaries
 	rm -rf bin
 	rm -rf hack/tools/bin
-
-.PHONY: clean-release
-clean-release: ## Remove the release folder
-	rm -rf $(RELEASE_DIR)
-
-.PHONY: clean-release-git
-clean-release-git: ## Restores the git files usually modified during a release
-	git restore ./*manager_image_patch.yaml ./*manager_pull_policy.yaml
 
 .PHONY: verify
 verify:

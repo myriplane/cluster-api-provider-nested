@@ -121,6 +121,9 @@ spec:
         k8s-app: kube-dns
     spec:
       serviceAccountName: coredns
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       tolerations:
         - key: "CriticalAddonsOnly"
           operator: "Exists"

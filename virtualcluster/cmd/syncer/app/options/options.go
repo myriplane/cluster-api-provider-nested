@@ -103,7 +103,7 @@ func NewResourceSyncerOptions() (*ResourceSyncerOptions, error) {
 		},
 		SyncerName: "vc",
 		Address:    "",
-		Port:       "9090",
+		Port:       "80",
 		CertFile:   "",
 		KeyFile:    "",
 		DNSOptions: map[string]string{

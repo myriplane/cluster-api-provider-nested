@@ -1,9 +1,10 @@
-module github.com/myriplane/cluster-api-provider-nested
+module github.com/CloudEdgeFusion/cluster-api-provider-nested
 
 go 1.25.11
 
 require (
 	github.com/go-logr/logr v1.4.2
+	github.com/myriplane/cluster-api-provider-nested v0.0.0-20260708095842-a9cd610ce86c
 	github.com/onsi/ginkgo v1.16.4
 	github.com/onsi/gomega v1.33.1
 	github.com/pkg/errors v0.9.1

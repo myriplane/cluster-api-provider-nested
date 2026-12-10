@@ -41,6 +41,12 @@ spec:
         control-plane: controller-manager
         controller-tools.k8s.io: "1.0"
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - command:
         - /manager
@@ -65,12 +71,24 @@ spec:
         - containerPort: 9876
           name: webhook-server
           protocol: TCP
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop:
+            - ALL
         volumeMounts:
         - mountPath: /tmp/cert
           name: cert
           readOnly: true
+        # webhook serving certs are generated at runtime (readOnlyRootFilesystem)
+        - mountPath: /tmp/k8s-webhook-server
+          name: webhook-certs
       terminationGracePeriodSeconds: 10
       volumes:
+      - name: webhook-certs
+        emptyDir: {}
       - name: cert
         secret:
           defaultMode: 420

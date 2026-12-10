@@ -1,20 +1,17 @@
 # Kubernetes Cluster API Provider Nested
 
-Cluster API Provider for Nested Clusters
+## Overview
 
-## Community, discussion, contribution, and support
+Cluster API Provider Nested (CAPN) enables creation and management of nested Kubernetes clusters using the [Cluster API](https://cluster-api.sigs.k8s.io/) framework. The primary component is [VirtualCluster](virtualcluster/), which provides Kubernetes hard multi-tenancy by giving each tenant a dedicated control plane.
 
-Learn how to engage with the Kubernetes community on the [community page](http://kubernetes.io/community/).
+For architecture details, quick start guide, and limitations, see [virtualcluster/README.md](virtualcluster/README.md).
 
-You can reach the maintainers of this project at:
+## Acknowledgments
 
-- [Slack](https://kubernetes.slack.com/messages/cluster-api-nested)
-- [Mailing List](https://groups.google.com/forum/#!forum/kubernetes-sig-cluster-lifecycle)
-- Join our Cluster API Provider Nested working group sessions
-  - Weekly on Tuesdays @ 10:00 PT
-  - Previous meetings:
-    [notes](https://docs.google.com/document/d/10aTeq2lhXW_3aFQAd_MdGjY8PtZPslKhZCCcXxFp3_Q/edit#)
+This project is a fork of the Kubernetes Authors' [cluster-api-provider-nested](https://github.com/kubernetes-retired/cluster-api-provider-nested).
 
-### Code of conduct
+The core updates and modifications to this fork are based on results obtained from the project, “Research and Development Project of the Enhanced Infrastructures for Post-5G Information and Communication Systems” (JPNP20017), commissioned by the New Energy and Industrial Technology Development Organization (NEDO).
 
-Participation in the Kubernetes community is governed by the [Kubernetes Code of Conduct](code-of-conduct.md).
+## License
+
+[Apache License 2.0](LICENSE)

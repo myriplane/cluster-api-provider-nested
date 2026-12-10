@@ -1,0 +1,13 @@
+version: 2
+updates:
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "gomod"
+    directory: "/virtualcluster"
+    schedule:
+      interval: "weekly"
+    ignore:
+      - dependency-name: "gonum.org/v1/gonum"
