@@ -1,4 +1,4 @@
-module github.com/CloudEdgeFusion/cluster-api-provider-nested
+module github.com/myriplane/cluster-api-provider-nested
 
 go 1.25.11
 

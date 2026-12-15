@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-readonly VC_EXPERIMENT_GO_PACKAGE=github.com/CloudEdgeFusion/cluster-api-provider-nested/virtualcluster/experiment
+readonly VC_EXPERIMENT_GO_PACKAGE=github.com/myriplane/cluster-api-provider-nested/virtualcluster/experiment
 
 readonly VC_EXPERIMENT_ALL_TARGETS=(
   cmd/scheduler
@@ -46,7 +46,7 @@ version() {
 
   GIT_VERSION="v1.0.0"
 
-  VERSION_PKG=github.com/CloudEdgeFusion/cluster-api-provider-nested/virtualcluster/pkg/version
+  VERSION_PKG=github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/version
   echo "-X ${VERSION_PKG}.gitVersion=${GIT_VERSION}"
   echo "-X ${VERSION_PKG}.gitCommit=${GIT_COMMIT}"
   echo "-X ${VERSION_PKG}.buildDate=${BUILD_DATE}"

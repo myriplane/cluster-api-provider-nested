@@ -25,10 +25,10 @@ TEST_FLAGS ?= -v
 
 # COVERAGE_PACKAGES is the coverage we care about.
 COVERAGE_PACKAGES=$(shell go list ./... | \
-				  grep -v github.com/CloudEdgeFusion/cluster-api-provider-nested/virtualcluster/pkg/client | \
-				  grep -v github.com/CloudEdgeFusion/cluster-api-provider-nested/virtualcluster/pkg/apis | \
-				  grep -v github.com/CloudEdgeFusion/cluster-api-provider-nested/virtualcluster/cmd | \
-				  grep -v github.com/CloudEdgeFusion/cluster-api-provider-nested/virtualcluster/test/e2e)
+				  grep -v github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/client | \
+				  grep -v github.com/myriplane/cluster-api-provider-nested/virtualcluster/pkg/apis | \
+				  grep -v github.com/myriplane/cluster-api-provider-nested/virtualcluster/cmd | \
+				  grep -v github.com/myriplane/cluster-api-provider-nested/virtualcluster/test/e2e)
 
 # CRD_OPTIONS ?= "crd:trivialVersions=true"
 CRD_OPTIONS ?= "crd:trivialVersions=true,maxDescLen=0"

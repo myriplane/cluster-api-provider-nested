@@ -1,4 +1,4 @@
 version: "1"
 domain: x-k8s.io
 projectName: virtualcluster
-repo: github.com/CloudEdgeFusion/cluster-api-provider-nested/virtualcluster
+repo: github.com/myriplane/cluster-api-provider-nested/virtualcluster
