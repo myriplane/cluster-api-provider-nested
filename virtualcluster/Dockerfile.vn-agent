@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1.1-experimental
+#
+# Build vn-agent image in a way that matches existing manifests which execute `/vn-agent`.
+
+FROM golang:1.26.11 as builder
+
+ENV GO111MODULE=on
+
+WORKDIR /go/virtualcluster
+
+COPY go.mod .
+COPY go.sum .
+
+RUN go mod download
+
+COPY pkg/    pkg/
+COPY cmd/    cmd/
+
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -a -o vn-agent github.com/myriplane/cluster-api-provider-nested/virtualcluster/cmd/vn-agent
+
+FROM alpine:3.24.2
+RUN apk --no-cache upgrade && adduser -D -u 65532 nonroot
+WORKDIR /work
+
+# Existing vn-agent DaemonSet uses command "/vn-agent", so we must place the binary at that path.
+COPY --from=builder /go/virtualcluster/vn-agent /vn-agent
+COPY ./LICENSE /LICENSE
+COPY ./NOTICE /NOTICE
+COPY ./third_party /third_party
+USER nonroot
+ENTRYPOINT ["/vn-agent"]
+
+
